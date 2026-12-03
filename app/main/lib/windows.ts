@@ -1,4 +1,4 @@
-import { app, BrowserWindow, screen } from "electron";
+import { app, BrowserWindow, screen, Display, Rectangle } from "electron";
 import log from "electron-log";
 import path from "path";
 import { endPopupBreak } from "./breaks";
@@ -97,6 +97,32 @@ export function createSoundsWindow(): void {
   soundsWindow.loadURL(getBrowserWindowUrl("sounds"));
 }
 
+function overlaps(a: Rectangle, b: Rectangle): boolean {
+  return (
+    a.x < b.x + b.width &&
+    b.x < a.x + a.width &&
+    a.y < b.y + b.height &&
+    b.y < a.y + a.height
+  );
+}
+
+// Some setups (mirrored screens, virtual/ghost displays, mixed DPI) report
+// displays whose bounds overlap. Keep only one display per screen area,
+// preferring the primary display, so break windows aren't duplicated.
+function getDistinctDisplays(): Display[] {
+  const primaryId = screen.getPrimaryDisplay().id;
+  const sorted = [...screen.getAllDisplays()].sort(
+    (a, b) => Number(b.id === primaryId) - Number(a.id === primaryId),
+  );
+  const kept: Display[] = [];
+  for (const display of sorted) {
+    if (!kept.some((k) => overlaps(k.bounds, display.bounds))) {
+      kept.push(display);
+    }
+  }
+  return kept;
+}
+
 export function createBreakWindows(): void {
   const settings = getSettings();
 
@@ -107,7 +133,7 @@ export function createBreakWindows(): void {
   const notificationWidth =
     450 + (buttonCount - 1) * 50 + (buttonCount === 3 ? 20 : 0);
 
-  const displays = screen.getAllDisplays();
+  const displays = getDistinctDisplays();
   for (let windowIndex = 0; windowIndex < displays.length; windowIndex++) {
     const display = displays[windowIndex];
     const notificationHeight = 80;
