@@ -7,6 +7,13 @@ import { getSettings } from "./store";
 let settingsWindow: BrowserWindow | null = null;
 let soundsWindow: BrowserWindow | null = null;
 let breakWindows: BrowserWindow[] = [];
+const breakWindowDisplays = new Map<number, Display>();
+
+// The display a break window was created for. Use this rather than looking it
+// up from window bounds, which can be wrong on mixed-DPI multi-monitor setups.
+export function getBreakWindowDisplay(win: BrowserWindow): Display | undefined {
+  return breakWindowDisplays.get(win.id);
+}
 
 const getBrowserWindowUrl = (
   page: "settings" | "sounds" | "break",
@@ -134,23 +141,36 @@ export function createBreakWindows(): void {
     450 + (buttonCount - 1) * 50 + (buttonCount === 3 ? 20 : 0);
 
   const displays = getDistinctDisplays();
+  // Only show the notification on the display the user is working on. The
+  // other displays' windows stay hidden until the break itself starts.
+  const activeDisplayId = screen.getDisplayNearestPoint(
+    screen.getCursorScreenPoint(),
+  ).id;
+  breakWindowDisplays.clear();
   for (let windowIndex = 0; windowIndex < displays.length; windowIndex++) {
     const display = displays[windowIndex];
     const notificationHeight = 80;
+    const notificationBounds = {
+      x: Math.round(
+        display.bounds.x + display.bounds.width / 2 - notificationWidth / 2,
+      ),
+      y: display.bounds.y + 50,
+      width: notificationWidth,
+      height: notificationHeight,
+    };
     const breakWindow = new BrowserWindow({
       show: false,
       autoHideMenuBar: true,
       frame: false,
-      x: display.bounds.x + display.bounds.width / 2 - notificationWidth / 2,
-      y: display.bounds.y + 50,
-      width: notificationWidth,
-      height: notificationHeight,
+      ...notificationBounds,
       resizable: false,
       focusable: false,
       transparent: true,
       hasShadow: false,
       webPreferences: {
         devTools: true,
+        // Hidden windows on other displays must keep their timers in sync.
+        backgroundThrottling: false,
         preload: path.join(__dirname, "../../renderer/preload.js"),
       },
     });
@@ -174,7 +194,11 @@ export function createBreakWindows(): void {
       }
 
       // Show as inactive to avoid stealing focus
-      breakWindow.showInactive();
+      if (display.id === activeDisplayId) {
+        // Re-apply bounds: on mixed-DPI setups the initial position can be off.
+        breakWindow.setBounds(notificationBounds);
+        breakWindow.showInactive();
+      }
     });
 
     breakWindow.on("closed", () => {
@@ -194,9 +218,11 @@ export function createBreakWindows(): void {
         }
       }
       breakWindows = [];
+      breakWindowDisplays.clear();
       endPopupBreak();
     });
 
+    breakWindowDisplays.set(breakWindow.id, display);
     breakWindows.push(breakWindow);
   }
 }

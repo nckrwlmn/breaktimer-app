@@ -18,7 +18,7 @@ import {
   setAppInitialized,
 } from "./store";
 import { buildTray } from "./tray";
-import { getWindows } from "./windows";
+import { getBreakWindowDisplay, getWindows } from "./windows";
 
 export function sendIpc(channel: IpcChannel, ...args: unknown[]): void {
   const windows: BrowserWindow[] = getWindows();
@@ -100,13 +100,14 @@ ipcMain.handle(
     log.info(IpcChannel.BreakWindowResize);
     const window = BrowserWindow.fromWebContents(event.sender);
     if (window) {
-      const display = screen.getDisplayNearestPoint(window.getBounds());
+      const display =
+        getBreakWindowDisplay(window) ??
+        screen.getDisplayNearestPoint(window.getBounds());
       const settings = getSettings();
 
       if (settings.showBackdrop) {
         // Fullscreen for backdrop mode
-        window.setSize(display.bounds.width, display.bounds.height);
-        window.setPosition(display.bounds.x, display.bounds.y);
+        window.setBounds(display.bounds);
       } else {
         // Centered window for no backdrop mode
         const windowWidth = 500;
@@ -116,8 +117,18 @@ ipcMain.handle(
         const centerY =
           display.bounds.y + display.bounds.height / 2 - windowHeight / 2;
 
-        window.setSize(windowWidth, windowHeight);
-        window.setPosition(centerX, centerY);
+        window.setBounds({
+          x: Math.round(centerX),
+          y: Math.round(centerY),
+          width: windowWidth,
+          height: windowHeight,
+        });
+      }
+
+      // Windows on non-active displays are hidden during the notification
+      // phase; reveal them now that the break has started.
+      if (!window.isVisible()) {
+        window.showInactive();
       }
     }
   },
