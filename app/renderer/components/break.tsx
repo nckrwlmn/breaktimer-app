@@ -5,6 +5,12 @@ import { BreakNotification } from "./break/break-notification";
 import { BreakProgress } from "./break/break-progress";
 import { createDarkerRgba } from "./break/utils";
 
+// Set for windows on displays the user isn't working on. They still run the
+// countdown, but stay invisible until the break starts.
+const hideNotification =
+  new URLSearchParams(window.location.search).get("hideNotification") ===
+  "true";
+
 export default function Break() {
   const [settings, setSettings] = useState<Settings | null>(null);
   const [countingDown, setCountingDown] = useState(true);
@@ -119,7 +125,10 @@ export default function Break() {
     return (
       <div
         className="h-full flex items-center justify-center"
-        style={{ backgroundColor: "transparent" }}
+        style={{
+          backgroundColor: "transparent",
+          visibility: hideNotification ? "hidden" : "visible",
+        }}
       >
         {ready && !closing && (
           <BreakNotification

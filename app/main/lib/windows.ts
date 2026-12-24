@@ -13,8 +13,11 @@ const resizedBreakWindows = new WeakSet<BrowserWindow>();
 const getBrowserWindowUrl = (
   page: "settings" | "sounds" | "break",
   windowId?: number,
+  hideNotification = false,
 ): string => {
-  const windowParam = windowId !== undefined ? `&windowId=${windowId}` : "";
+  const windowParam =
+    (windowId !== undefined ? `&windowId=${windowId}` : "") +
+    (hideNotification ? "&hideNotification=true" : "");
   if (process.env.NODE_ENV === "development") {
     return `http://localhost:1212/?page=${page}${windowParam}`;
   } else {
@@ -145,21 +148,25 @@ export function createBreakWindows(): void {
     )}]`,
   );
   // Only show the notification on the display the user is working on. The
-  // other displays' windows stay hidden until the break itself starts.
+  // other displays get a tiny, fully transparent window until the break starts.
+  // Don't create those hidden instead: on Windows, a transparent window that is
+  // first shown when the break starts blocks clicks but never draws its content.
   const activeDisplayId = screen.getDisplayNearestPoint(
     screen.getCursorScreenPoint(),
   ).id;
   breakWindowDisplays.clear();
   for (let windowIndex = 0; windowIndex < displays.length; windowIndex++) {
     const display = displays[windowIndex];
-    const notificationHeight = 80;
+    const isActiveDisplay = display.id === activeDisplayId;
+    const initialWidth = isActiveDisplay ? notificationWidth : 10;
+    const initialHeight = isActiveDisplay ? 80 : 10;
     const notificationBounds = {
       x: Math.round(
-        display.bounds.x + display.bounds.width / 2 - notificationWidth / 2,
+        display.bounds.x + display.bounds.width / 2 - initialWidth / 2,
       ),
       y: display.bounds.y + 50,
-      width: notificationWidth,
-      height: notificationHeight,
+      width: initialWidth,
+      height: initialHeight,
     };
     const breakWindow = new BrowserWindow({
       show: false,
@@ -172,7 +179,7 @@ export function createBreakWindows(): void {
       hasShadow: false,
       webPreferences: {
         devTools: true,
-        // Hidden windows on other displays must keep their timers in sync.
+        // Windows on other displays must keep their timers in sync.
         backgroundThrottling: false,
         preload: path.join(__dirname, "../../renderer/preload.js"),
       },
@@ -190,7 +197,9 @@ export function createBreakWindows(): void {
       app.dock?.hide();
     }
 
-    breakWindow.loadURL(getBrowserWindowUrl("break", windowIndex));
+    breakWindow.loadURL(
+      getBrowserWindowUrl("break", windowIndex, !isActiveDisplay),
+    );
 
     breakWindow.on("ready-to-show", () => {
       if (!breakWindow) {
@@ -199,10 +208,7 @@ export function createBreakWindows(): void {
 
       // Show as inactive to avoid stealing focus
       // If the break already started, it has been sized and shown.
-      if (
-        display.id === activeDisplayId &&
-        !resizedBreakWindows.has(breakWindow)
-      ) {
+      if (!resizedBreakWindows.has(breakWindow)) {
         // Re-apply bounds: on mixed-DPI setups the initial position can be off.
         breakWindow.setBounds(notificationBounds);
         breakWindow.showInactive();
@@ -255,8 +261,7 @@ export function resizeBreakWindow(window: BrowserWindow): void {
   resizedBreakWindows.add(window);
   window.setBounds(target);
 
-  // Windows on non-active displays are hidden during the notification phase;
-  // reveal them now that the break has started.
+  // Normally already visible, unless the break started before ready-to-show.
   if (!window.isVisible()) {
     window.showInactive();
   }
