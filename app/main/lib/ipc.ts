@@ -1,4 +1,4 @@
-import { BrowserWindow, ipcMain, IpcMainInvokeEvent, screen } from "electron";
+import { BrowserWindow, ipcMain, IpcMainInvokeEvent } from "electron";
 import log from "electron-log";
 import { IpcChannel } from "../../types/ipc";
 import { Settings, SoundType } from "../../types/settings";
@@ -18,7 +18,7 @@ import {
   setAppInitialized,
 } from "./store";
 import { buildTray } from "./tray";
-import { getWindows } from "./windows";
+import { getWindows, resizeBreakWindow } from "./windows";
 
 export function sendIpc(channel: IpcChannel, ...args: unknown[]): void {
   const windows: BrowserWindow[] = getWindows();
@@ -100,25 +100,7 @@ ipcMain.handle(
     log.info(IpcChannel.BreakWindowResize);
     const window = BrowserWindow.fromWebContents(event.sender);
     if (window) {
-      const display = screen.getDisplayNearestPoint(window.getBounds());
-      const settings = getSettings();
-
-      if (settings.showBackdrop) {
-        // Fullscreen for backdrop mode
-        window.setSize(display.bounds.width, display.bounds.height);
-        window.setPosition(display.bounds.x, display.bounds.y);
-      } else {
-        // Centered window for no backdrop mode
-        const windowWidth = 500;
-        const windowHeight = 300;
-        const centerX =
-          display.bounds.x + display.bounds.width / 2 - windowWidth / 2;
-        const centerY =
-          display.bounds.y + display.bounds.height / 2 - windowHeight / 2;
-
-        window.setSize(windowWidth, windowHeight);
-        window.setPosition(centerX, centerY);
-      }
+      resizeBreakWindow(window);
     }
   },
 );

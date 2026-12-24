@@ -1,4 +1,4 @@
-import { app, BrowserWindow, screen } from "electron";
+import { app, BrowserWindow, Display, screen } from "electron";
 import log from "electron-log";
 import path from "path";
 import { endPopupBreak } from "./breaks";
@@ -7,6 +7,7 @@ import { getSettings } from "./store";
 let settingsWindow: BrowserWindow | null = null;
 let soundsWindow: BrowserWindow | null = null;
 let breakWindows: BrowserWindow[] = [];
+const breakWindowDisplayIds = new WeakMap<BrowserWindow, number>();
 
 const getBrowserWindowUrl = (
   page: "settings" | "sounds" | "break",
@@ -130,7 +131,8 @@ export function createBreakWindows(): void {
     });
 
     breakWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
-    breakWindow.setAlwaysOnTop(true);
+    // "screen-saver" keeps the break above the taskbar and other topmost windows
+    breakWindow.setAlwaysOnTop(true, "screen-saver");
     breakWindow.setFullScreenable(false);
     breakWindow.moveTop();
 
@@ -171,8 +173,40 @@ export function createBreakWindows(): void {
       endPopupBreak();
     });
 
+    breakWindowDisplayIds.set(breakWindow, display.id);
     breakWindows.push(breakWindow);
   }
+}
+
+function getBreakWindowDisplay(window: BrowserWindow): Display {
+  const displayId = breakWindowDisplayIds.get(window);
+  return (
+    screen.getAllDisplays().find((display) => display.id === displayId) ??
+    screen.getDisplayMatching(window.getBounds())
+  );
+}
+
+export function resizeBreakWindow(window: BrowserWindow): void {
+  const { showBackdrop } = getSettings();
+  const { bounds } = getBreakWindowDisplay(window);
+
+  const width = showBackdrop ? bounds.width : 500;
+  const height = showBackdrop ? bounds.height : 300;
+  const target = {
+    x: Math.round(bounds.x + (bounds.width - width) / 2),
+    y: Math.round(bounds.y + (bounds.height - height) / 2),
+    width,
+    height,
+  };
+
+  // Move and resize in one step. Resizing first makes the window spill onto the
+  // neighbouring display, which can rescale it if the displays' DPI differs.
+  window.setBounds(target);
+  window.moveTop();
+
+  log.info(
+    `Break window resized [showBackdrop=${showBackdrop}] [target=${JSON.stringify(target)}] [actual=${JSON.stringify(window.getBounds())}]`,
+  );
 }
 
 export function closeBreakWindows(): void {
