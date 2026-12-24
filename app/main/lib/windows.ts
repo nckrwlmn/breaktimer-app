@@ -1,4 +1,4 @@
-import { app, BrowserWindow, Display, screen } from "electron";
+import { app, BrowserWindow, screen, Display, Rectangle } from "electron";
 import log from "electron-log";
 import path from "path";
 import { endPopupBreak } from "./breaks";
@@ -7,7 +7,8 @@ import { getSettings } from "./store";
 let settingsWindow: BrowserWindow | null = null;
 let soundsWindow: BrowserWindow | null = null;
 let breakWindows: BrowserWindow[] = [];
-const breakWindowDisplayIds = new WeakMap<BrowserWindow, number>();
+const breakWindowDisplays = new Map<number, Display>();
+const resizedBreakWindows = new WeakSet<BrowserWindow>();
 
 const getBrowserWindowUrl = (
   page: "settings" | "sounds" | "break",
@@ -98,6 +99,33 @@ export function createSoundsWindow(): void {
   soundsWindow.loadURL(getBrowserWindowUrl("sounds"));
 }
 
+// True when the rectangles share at least half of the smaller one's area.
+function mostlyOverlaps(a: Rectangle, b: Rectangle): boolean {
+  const width = Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x);
+  const height = Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y);
+  if (width <= 0 || height <= 0) return false;
+  const smallerArea = Math.min(a.width * a.height, b.width * b.height);
+  return width * height >= smallerArea / 2;
+}
+
+// Mirrored, virtual or ghost displays can report the same area as another
+// display. Keep only one display per screen area, preferring the primary
+// display, so break windows aren't duplicated. Slight overlaps are kept: they
+// can be real screens whose bounds were rounded on mixed-DPI setups.
+function getDistinctDisplays(): Display[] {
+  const primaryId = screen.getPrimaryDisplay().id;
+  const sorted = [...screen.getAllDisplays()].sort(
+    (a, b) => Number(b.id === primaryId) - Number(a.id === primaryId),
+  );
+  const kept: Display[] = [];
+  for (const display of sorted) {
+    if (!kept.some((k) => mostlyOverlaps(k.bounds, display.bounds))) {
+      kept.push(display);
+    }
+  }
+  return kept;
+}
+
 export function createBreakWindows(): void {
   const settings = getSettings();
 
@@ -108,24 +136,44 @@ export function createBreakWindows(): void {
   const notificationWidth =
     450 + (buttonCount - 1) * 50 + (buttonCount === 3 ? 20 : 0);
 
-  const displays = screen.getAllDisplays();
+  const displays = getDistinctDisplays();
+  log.info(
+    `Creating break windows [covering=${displays.map((d) => d.id).join(",")}] [displays=${JSON.stringify(
+      screen
+        .getAllDisplays()
+        .map(({ id, bounds, scaleFactor }) => ({ id, bounds, scaleFactor })),
+    )}]`,
+  );
+  // Only show the notification on the display the user is working on. The
+  // other displays' windows stay hidden until the break itself starts.
+  const activeDisplayId = screen.getDisplayNearestPoint(
+    screen.getCursorScreenPoint(),
+  ).id;
+  breakWindowDisplays.clear();
   for (let windowIndex = 0; windowIndex < displays.length; windowIndex++) {
     const display = displays[windowIndex];
     const notificationHeight = 80;
+    const notificationBounds = {
+      x: Math.round(
+        display.bounds.x + display.bounds.width / 2 - notificationWidth / 2,
+      ),
+      y: display.bounds.y + 50,
+      width: notificationWidth,
+      height: notificationHeight,
+    };
     const breakWindow = new BrowserWindow({
       show: false,
       autoHideMenuBar: true,
       frame: false,
-      x: display.bounds.x + display.bounds.width / 2 - notificationWidth / 2,
-      y: display.bounds.y + 50,
-      width: notificationWidth,
-      height: notificationHeight,
+      ...notificationBounds,
       resizable: false,
       focusable: false,
       transparent: true,
       hasShadow: false,
       webPreferences: {
         devTools: true,
+        // Hidden windows on other displays must keep their timers in sync.
+        backgroundThrottling: false,
         preload: path.join(__dirname, "../../renderer/preload.js"),
       },
     });
@@ -150,7 +198,15 @@ export function createBreakWindows(): void {
       }
 
       // Show as inactive to avoid stealing focus
-      breakWindow.showInactive();
+      // If the break already started, it has been sized and shown.
+      if (
+        display.id === activeDisplayId &&
+        !resizedBreakWindows.has(breakWindow)
+      ) {
+        // Re-apply bounds: on mixed-DPI setups the initial position can be off.
+        breakWindow.setBounds(notificationBounds);
+        breakWindow.showInactive();
+      }
     });
 
     breakWindow.on("closed", () => {
@@ -170,25 +226,22 @@ export function createBreakWindows(): void {
         }
       }
       breakWindows = [];
+      breakWindowDisplays.clear();
       endPopupBreak();
     });
 
-    breakWindowDisplayIds.set(breakWindow, display.id);
+    breakWindowDisplays.set(breakWindow.id, display);
     breakWindows.push(breakWindow);
   }
 }
 
-function getBreakWindowDisplay(window: BrowserWindow): Display {
-  const displayId = breakWindowDisplayIds.get(window);
-  return (
-    screen.getAllDisplays().find((display) => display.id === displayId) ??
-    screen.getDisplayMatching(window.getBounds())
-  );
-}
-
 export function resizeBreakWindow(window: BrowserWindow): void {
   const { showBackdrop } = getSettings();
-  const { bounds } = getBreakWindowDisplay(window);
+  // Prefer the display the window was created for: looking it up from the
+  // window's bounds can be wrong on mixed-DPI multi-monitor setups.
+  const { bounds } =
+    breakWindowDisplays.get(window.id) ??
+    screen.getDisplayMatching(window.getBounds());
 
   const width = showBackdrop ? bounds.width : 500;
   const height = showBackdrop ? bounds.height : 300;
@@ -199,13 +252,21 @@ export function resizeBreakWindow(window: BrowserWindow): void {
     height,
   };
 
-  // Move and resize in one step. Resizing first makes the window spill onto the
-  // neighbouring display, which can rescale it if the displays' DPI differs.
+  resizedBreakWindows.add(window);
+  window.setBounds(target);
+
+  // Windows on non-active displays are hidden during the notification phase;
+  // reveal them now that the break has started.
+  if (!window.isVisible()) {
+    window.showInactive();
+  }
+
+  // Re-apply: moving to a display with a different DPI can rescale the window.
   window.setBounds(target);
   window.moveTop();
 
   log.info(
-    `Break window resized [showBackdrop=${showBackdrop}] [target=${JSON.stringify(target)}] [actual=${JSON.stringify(window.getBounds())}]`,
+    `Break window resized [showBackdrop=${showBackdrop}] [target=${JSON.stringify(target)}] [actual=${JSON.stringify(window.getBounds())}] [visible=${window.isVisible()}]`,
   );
 }
 
